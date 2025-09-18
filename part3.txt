@@ -1,0 +1,133 @@
+#Part 3 Solution
+
+from flask import jsonify
+from sqlalchemy import and_, func
+from datetime import datetime, timedelta
+from http import HTTPStatus
+
+@app.route('/api/companies/<int:company_id>/alerts/low-stock', methods=['GET'])
+def get_low_stock_alerts(company_id):
+    """
+    Retrieve low stock alerts for a company across all its warehouses.
+    Returns products with stock below threshold and recent sales activity.
+    """
+    # Validate company existence
+    company = Company.query.get(company_id)
+    if not company:
+        return jsonify({"error": "Company not found"}), HTTPStatus.NOT_FOUND
+
+    # Define recent sales activity window (e.g., last 30 days)
+    sales_activity_window = datetime.utcnow() - timedelta(days=30)
+
+    # Query for low stock products with recent sales
+    alerts = db.session.query(
+        Product.product_id,
+        Product.name.label('product_name'),
+        Product.sku,
+        Warehouse.warehouse_id,
+        Warehouse.name.label('warehouse_name'),
+        Inventory.quantity.label('current_stock'),
+        Inventory.low_stock_threshold.label('threshold'),
+        Supplier.supplier_id,
+        Supplier.name.label('supplier_name'),
+        Supplier.contact_email
+    ).join(
+        Inventory, Product.product_id == Inventory.product_id
+    ).join(
+        Warehouse, Inventory.warehouse_id == Warehouse.warehouse_id
+    ).outerjoin(
+        ProductSupplier, Product.product_id == ProductSupplier.product_id
+    ).outerjoin(
+        Supplier, ProductSupplier.supplier_id == Supplier.supplier_id
+    ).outerjoin(
+        InventoryHistory, and_(
+            Inventory.product_id == InventoryHistory.product_id,
+            Inventory.warehouse_id == InventoryHistory.warehouse_id
+        )
+    ).filter(
+        Warehouse.company_id == company_id,
+        Inventory.quantity < Inventory.low_stock_threshold,
+        # Ensure recent sales activity or no history (new products)
+        or_(
+            InventoryHistory.changed_at >= sales_activity_window,
+            InventoryHistory.history_id.is_(None)
+        )
+    ).group_by(
+        Product.product_id, Warehouse.warehouse_id
+    ).all()
+
+    # Calculate days until stockout based on recent sales rate
+    alert_list = []
+    for alert in alerts:
+        # Estimate sales rate (items sold per day in last 30 days)
+        recent_sales = db.session.query(
+            func.sum(InventoryHistory.quantity_change)
+        ).filter(
+            InventoryHistory.product_id == alert.product_id,
+            InventoryHistory.warehouse_id == alert.warehouse_id,
+            InventoryHistory.quantity_change < 0,  # Sales reduce quantity
+            InventoryHistory.changed_at >= sales_activity_window
+        ).scalar() or 0
+
+        # Calculate days until stockout
+        sales_per_day = abs(recent_sales) / 30.0 if recent_sales < 0 else 0
+        days_until_stockout = (
+            alert.current_stock / sales_per_day
+            if sales_per_day > 0 else float('inf')
+        )
+
+        alert_list.append({
+            "product_id": alert.product_id,
+            "product_name": alert.product_name,
+            "sku": alert.sku,
+            "warehouse_id": alert.warehouse_id,
+            "warehouse_name": alert.warehouse_name,
+            "current_stock": alert.current_stock,
+            "threshold": alert.threshold,
+            "days_until_stockout": round(days_until_stockout, 1) if days_until_stockout != float('inf') else None,
+            "supplier": {
+                "id": alert.supplier_id,
+                "name": alert.supplier_name,
+                "contact_email": alert.contact_email
+            } if alert.supplier_id else None
+        })
+
+    return jsonify({
+        "alerts": alert_list,
+        "total_alerts": len(alert_list)
+    }), HTTPStatus.OK
+
+
+
+# Approach and Logic Explanation
+- Query Structure: Uses a single SQLAlchemy query to join `Product`, `Inventory`, `Warehouse`, `ProductSupplier`, `Supplier`, and `InventoryHistory` tables to fetch all required data for low stock alerts. The `outerjoin` ensures supplier data is optional, and `InventoryHistory` is checked for recent sales activity.
+- Filtering:
+  - Filters by `company_id` to scope to the company's warehouses.
+  - Checks `quantity < low_stock_threshold` for low stock conditions.
+  - Ensures recent sales activity by filtering `InventoryHistory` for changes within the last 30 days or allowing new products with no history.
+- Days Until Stockout:
+  - Calculates sales rate by summing negative `quantity_change` entries in `InventoryHistory` over the last 30 days.
+  - Divides current stock by daily sales rate to estimate days until stockout, returning `null` if no sales activity (infinite days).
+- Error Handling: Validates company existence, returning 404 if not found.
+- Performance: Uses `group_by` to avoid duplicate rows and indexes (assumed from Part 2 schema) on `product_id` and `warehouse_id` for efficient joins.
+
+# Edge Cases Handled
+1. No Supplier: Handles cases where a product has no supplier (`outerjoin` and conditional supplier output).
+2. No Sales History: Includes products with no sales history (new products) by using `or_` with `history_id.is_(None)`.
+3. Zero Sales Rate: Avoids division by zero by checking sales rate; returns `null` for `days_until_stockout` if no sales.
+4. Empty Results: Returns an empty `alerts` list with `total_alerts: 0` if no low stock conditions are met.
+5. Invalid Company ID: Returns 404 for non-existent companies.
+
+# Assumptions
+- Database schema matches Part 2 (`companies`, `warehouses`, `products`, `inventory`, `suppliers`, `product_suppliers`, `inventory_history`).
+- Recent sales activity is defined as any inventory reduction within 30 days (configurable if needed).
+- `quantity_change` in `inventory_history` is negative for sales and positive for restocks.
+- Low stock thresholds are stored per inventory entry (from Part 2 schema).
+- SQLAlchemy is used with Flask, and `db` is the session object.
+- Timestamps are in UTC for consistency.
+- Products without suppliers are valid, and `contact_email` may be null.
+
+# Notes
+- The endpoint assumes the `low_stock_threshold` varies by product type but is stored in the `inventory` table (from Part 2). If thresholds are defined elsewhere, the query would need adjustment.
+- The sales rate calculation simplifies to total sales over 30 days; a more sophisticated model (e.g., weighted recent sales) could be added if required.
+- Indexes from Part 2 ensure query performance, but large datasets may require pagination, which wasn’t specified in requirements.

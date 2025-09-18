@@ -1,0 +1,128 @@
+# Correct code for part 1:
+
+from flask import request, jsonify
+from sqlalchemy.exc import IntegrityError
+from http import HTTPStatus
+
+@app.route('/api/products', methods=['POST'])
+def create_product():
+
+    # Validate request data
+    data = request.json
+    if not data or not all(key in data for key in ['name', 'sku', 'price', 'warehouse_id']):
+        return jsonify({"error": "Missing required fields: name, sku, price, warehouse_id"}), HTTPStatus.BAD_REQUEST
+    
+    # Validate data types and constraints
+    try:
+        price = float(data['price'])
+        if price < 0:
+            return jsonify({"error": "Price cannot be negative"}), HTTPStatus.BAD_REQUEST
+        
+        initial_quantity = int(data.get('initial_quantity', 0))
+        if initial_quantity < 0:
+            return jsonify({"error": "Initial quantity cannot be negative"}), HTTPStatus.BAD_REQUEST
+            
+        warehouse_id = int(data['warehouse_id'])
+    except (ValueError, TypeError):
+        return jsonify({"error": "Invalid data types for price, warehouse_id, or initial_quantity"}), HTTPStatus.BAD_REQUEST
+
+    # Check if SKU is unique
+    if Product.query.filter_by(sku=data['sku']).first():
+        return jsonify({"error": "SKU already exists"}), HTTPStatus.CONFLICT
+
+    # Check if warehouse exists
+    if not Warehouse.query.get(warehouse_id):
+        return jsonify({"error": "Invalid warehouse_id"}), HTTPStatus.BAD_REQUEST
+
+    try:
+        # Create new product
+        product = Product(
+            name=data['name'].strip(),
+            sku=data['sku'].strip(),
+            price=price,
+            warehouse_id=warehouse_id
+        )
+        db.session.add(product)
+        db.session.flush()  # Get product.id without committing
+        
+        # Create inventory entry
+        if initial_quantity > 0:  # Only create inventory if quantity specified
+            inventory = Inventory(
+                product_id=product.id,
+                warehouse_id=warehouse_id,
+                quantity=initial_quantity
+            )
+            db.session.add(inventory)
+        
+        db.session.commit()
+        return jsonify({
+            "message": "Product created",
+            "product_id": product.id,
+            "sku": product.sku
+        }), HTTPStatus.CREATED
+
+    except IntegrityError as e:
+        db.session.rollback()
+        return jsonify({"error": "Database error: possible duplicate SKU or invalid warehouse_id"}), HTTPStatus.INTERNAL_SERVER_ERROR
+    except Exception as e:
+        db.session.rollback()
+        return jsonify({"error": f"Unexpected error: {str(e)}"}), HTTPStatus.INTERNAL_SERVER_ERROR
+
+
+
+
+
+
+# Issues Identified in Original Code
+
+1. Lack of Input Validation:
+   - Problem: No validation for required fields (`name`, `sku`, `price`, `warehouse_id`) or their data types.
+   - Impact: Malformed requests (missing fields, wrong types) could cause crashes or database errors, leading to 500 errors in production.
+   - Fix: Added checks for required fields, type conversion (price to float, warehouse_id to int), and negative value validation.
+
+2. No SKU Uniqueness Check:
+   - Problem: The code doesn't verify if the SKU already exists, violating the unique SKU requirement.
+   - Impact: Duplicate SKUs could be created, causing data integrity issues and confusion in inventory tracking.
+   - Fix: Added a query to check for existing SKUs before creating a product, returning a 409 Conflict if found.
+
+3. No Warehouse Existence Check:
+   - Problem: No validation to ensure the provided `warehouse_id` exists.
+   - Impact: Invalid `warehouse_id` values could lead to foreign key constraint violations or orphaned products.
+   - Fix: Added a check to verify the warehouse exists before creating the product.
+
+4. No Error Handling for Database Operations:
+   - Problem: No try-catch block around database operations.
+   - Impact: Database errors (e.g., constraint violations) would crash the endpoint, exposing stack traces to clients.
+   - Fix: Wrapped operations in a try-except block, handling `IntegrityError` for constraint violations and generic exceptions, with proper rollback and error responses.
+
+5. Multiple Database Commits:
+   - Problem: Two separate `db.session.commit()` calls for product and inventory creation.
+   - Impact: Partial commits could occur if the second commit fails, leading to inconsistent data (e.g., product created but no inventory).
+   - Fix: Consolidated into a single transaction with one `commit()`, using `flush()` to get the product ID for inventory creation.
+
+6. No Handling for Optional Initial Quantity:
+   - Problem: Assumes `initial_quantity` is always provided and valid.
+   - Impact: Missing or invalid `initial_quantity` could cause errors, and zero quantities might unnecessarily create inventory records.
+   - Fix: Made `initial_quantity` optional with a default of 0, only creating an inventory record if quantity > 0.
+
+7. Lack of Input Sanitization:
+   - Problem: No trimming of string inputs like `name` and `sku`.
+   - Impact: Whitespace in inputs could lead to duplicate SKUs or inconsistent data display.
+   - Fix: Added `.strip()` to string inputs.
+
+8. Poor Response Details:
+   - Problem: Response only includes `product_id` and a generic message.
+   - Impact: Clients lack sufficient information to confirm the created product's details (e.g., SKU).
+   - Fix: Enhanced response to include `sku` and used HTTP 201 Created status for successful creation.
+
+9. No Status Codes for Errors:
+   - Problem: Original code doesn't specify HTTP status codes for errors.
+   - Impact: Clients receive vague 200 OK responses even for failures, making debugging harder.
+   - Fix: Added appropriate status codes (400, 409, 500) for different error scenarios.
+
+# Assumptions
+- `Product` and `Inventory` models exist with the mentioned fields.
+- `Warehouse` model exists for validation.
+- `db` is a SQLAlchemy session.
+- SKUs are case-sensitive (can be modified if case-insensitive is required).
+- Initial quantity is optional and defaults to 0 if not provided.

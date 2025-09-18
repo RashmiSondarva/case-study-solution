@@ -1,0 +1,175 @@
+#Part 2 solution
+
+-- Creating table for Companies
+CREATE TABLE companies (
+    company_id BIGINT PRIMARY KEY AUTO_INCREMENT,
+    name VARCHAR(255) NOT NULL,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+);
+
+-- Creating table for Warehouses
+CREATE TABLE warehouses (
+    warehouse_id BIGINT PRIMARY KEY AUTO_INCREMENT,
+    company_id BIGINT NOT NULL,
+    name VARCHAR(255) NOT NULL,
+    location VARCHAR(255),
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    FOREIGN KEY (company_id) REFERENCES companies(company_id) ON DELETE CASCADE,
+    CONSTRAINT uc_company_warehouse_name UNIQUE (company_id, name)
+);
+
+-- Creating table for Suppliers
+CREATE TABLE suppliers (
+    supplier_id BIGINT PRIMARY KEY AUTO_INCREMENT,
+    name VARCHAR(255) NOT NULL,
+    contact_email VARCHAR(255),
+    phone VARCHAR(50),
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    CONSTRAINT uc_supplier_name UNIQUE (name)
+);
+
+-- Creating table for Products
+CREATE TABLE products (
+    product_id BIGINT PRIMARY KEY AUTO_INCREMENT,
+    name VARCHAR(255) NOT NULL,
+    sku VARCHAR(50) NOT NULL,
+    price DECIMAL(10, 2) NOT NULL,
+    is_bundle BOOLEAN DEFAULT FALSE,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    CONSTRAINT uc_sku UNIQUE (sku),
+    CONSTRAINT chk_price CHECK (price >= 0)
+);
+
+-- Creating table for Product-Supplier relationships
+CREATE TABLE product_suppliers (
+    product_id BIGINT NOT NULL,
+    supplier_id BIGINT NOT NULL,
+    PRIMARY KEY (product_id, supplier_id),
+    FOREIGN KEY (product_id) REFERENCES products(product_id) ON DELETE CASCADE,
+    FOREIGN KEY (supplier_id) REFERENCES suppliers(supplier_id) ON DELETE RESTRICT
+);
+
+-- Creating table for Product Bundles
+CREATE TABLE product_bundles (
+    bundle_id BIGINT NOT NULL,
+    component_id BIGINT NOT NULL,
+    quantity INT NOT NULL,
+    PRIMARY KEY (bundle_id, component_id),
+    FOREIGN KEY (bundle_id) REFERENCES products(product_id) ON DELETE CASCADE,
+    FOREIGN KEY (component_id) REFERENCES products(product_id) ON DELETE RESTRICT,
+    CONSTRAINT chk_quantity CHECK (quantity > 0)
+);
+
+-- Creating table for Inventory
+CREATE TABLE inventory (
+    inventory_id BIGINT PRIMARY KEY AUTO_INCREMENT,
+    product_id BIGINT NOT NULL,
+    warehouse_id BIGINT NOT NULL,
+    quantity INT NOT NULL,
+    low_stock_threshold INT NOT NULL DEFAULT 10,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    FOREIGN KEY (product_id) REFERENCES products(product_id) ON DELETE CASCADE,
+    FOREIGN KEY (warehouse_id) REFERENCES warehouses(warehouse_id) ON DELETE CASCADE,
+    CONSTRAINT uc_product_warehouse UNIQUE (product_id, warehouse_id),
+    CONSTRAINT chk_quantity CHECK (quantity >= 0),
+    CONSTRAINT chk_threshold CHECK (low_stock_threshold >= 0)
+);
+
+-- Creating table for Inventory History
+CREATE TABLE inventory_history (
+    history_id BIGINT PRIMARY KEY AUTO_INCREMENT,
+    product_id BIGINT NOT NULL,
+    warehouse_id BIGINT NOT NULL,
+    quantity_change INT NOT NULL,
+    change_reason VARCHAR(255),
+    changed_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (product_id) REFERENCES products(product_id) ON DELETE CASCADE,
+    FOREIGN KEY (warehouse_id) REFERENCES warehouses(warehouse_id) ON DELETE CASCADE
+);
+
+- Indexes for performance
+CREATE INDEX idx_inventory_product ON inventory(product_id);
+CREATE INDEX idx_inventory_warehouse ON inventory(warehouse_id);
+CREATE INDEX idx_inventory_history_product ON inventory_history(product_id);
+CREATE INDEX idx_inventory_history_warehouse ON inventory_history(warehouse_id);
+
+
+
+# Gaps in Requirements and Questions to Ask
+1. Product Types and Low Stock Thresholds:
+   - Gap: No details on how product types are defined or how low stock thresholds are set per product type.
+   - Question: How are product types categorized (e.g., by category, tag)? Are low stock thresholds set globally, per company, or per product type? Should thresholds be configurable by users?
+   - Impact: Without this, the schema assumes a default threshold per inventory entry, which may not align with business needs.
+
+2. Bundle Management:
+   - Gap: Unclear how bundles are priced or how their inventory is tracked (e.g., do bundles have their own stock or depend on components?).
+   - Question: Should bundle inventory be derived from component stock, or tracked separately? Are bundle prices fixed or calculated from components?
+   - Impact: Assumed bundles have their own price and no separate inventory, with components tracked via `product_bundles`.
+
+3. Supplier Relationships:
+   - Gap: No details on whether suppliers are company-specific or shared across the platform.
+   - Question: Can multiple companies share suppliers, or are suppliers tied to specific companies? Are there supplier-specific pricing or lead times?
+   - Impact: Assumed suppliers are platform-wide, linked to products via `product_suppliers`.
+
+4. Inventory History Details:
+   - Gap: Unclear what specific events trigger inventory history entries (e.g., sales, restocks, adjustments).
+   - Question: What types of inventory changes need to be tracked (e.g., sales, returns, damages)? Should history include user IDs or transaction references?
+   - Impact: Included a generic `change_reason` field, which may need expansion based on response.
+
+5. Company and Warehouse Scope:
+   - Gap: No information on whether products are shared across companies or unique to each.
+   - Question: Are products company-specific, or can they be shared across companies? Are there access control requirements for warehouses?
+   - Impact: Assumed products are platform-wide, with inventory tied to company-specific warehouses.
+
+### Design Decisions and Justifications
+1. Companies Table:
+   - Columns: `company_id` (PK), `name`, timestamps for auditing.
+   - Justification: Basic company info with timestamps for tracking creation and updates. No additional fields assumed without requirements.
+
+2. Warehouses Table:
+   - Columns: `warehouse_id` (PK), `company_id` (FK), `name`, `location`, timestamps.
+   - Constraints: Foreign key to `companies` with `ON DELETE CASCADE` to remove warehouses if the company is deleted. Unique constraint on `company_id` and `name` to prevent duplicate warehouse names per company.
+   - Justification: Supports multiple warehouses per company. `location` is optional for flexibility.
+
+3. Suppliers Table:
+   - Columns: `supplier_id` (PK), `name`, `contact_email`, `phone`, timestamps.
+   - Constraints: Unique `name` to avoid duplicate suppliers.
+   - Justification: Basic supplier info for reordering, with contact details as per low-stock alert requirements. Assumed platform-wide suppliers.
+
+4. Products Table:
+   - Columns: `product_id` (PK), `name`, `sku`, `price`, `is_bundle`, timestamps.
+   - Constraints: Unique `sku` and non-negative `price` check.
+   - Justification: Supports unique SKUs and decimal prices. `is_bundle` flag identifies bundles for special handling.
+
+5. Product_Suppliers Table:
+   - Columns: `product_id`, `supplier_id` (composite PK).
+   - Constraints: Foreign keys with `ON DELETE CASCADE` for products and `RESTRICT` for suppliers to prevent deleting suppliers still linked to products.
+   - Justification: Many-to-many relationship to support multiple suppliers per product.
+
+6. Product_Bundles Table:
+   - Columns: `bundle_id`, `component_id`, `quantity` (composite PK).
+   - Constraints: Foreign keys to `products`, positive `quantity` check.
+   - Justification: Tracks bundle components and quantities. Assumes no separate inventory for bundles, relying on component stock.
+
+7. Inventory Table:
+   - Columns: `inventory_id` (PK), `product_id`, `warehouse_id`, `quantity`, `low_stock_threshold`, timestamps.
+   - Constraints: Unique `product_id` and `warehouse_id` pair, non-negative checks for `quantity` and `threshold`.
+   - Justification: Supports products in multiple warehouses with customizable low stock thresholds. Indexes on `product_id` and `warehouse_id` for query performance.
+
+8. Inventory_History Table:
+   - Columns: `history_id` (PK), `product_id`, `warehouse_id`, `quantity_change`, `change_reason`, `changed_at`.
+   - Constraints: Foreign keys to `products` and `warehouses`.
+   - Justification: Tracks inventory changes with reason and timestamp for auditing. Indexes for efficient querying by product or warehouse.
+
+# Assumptions
+- Products are shared across the platform, not company-specific.
+- Suppliers are platform-wide, not tied to companies.
+- Bundles have their own price but rely on component inventory.
+- Low stock thresholds are set per inventory entry, defaulting to 10 if unspecified.
+- No user authentication or access control details were provided, so not included in schema.
+- MySQL-compatible SQL syntax used for broad compatibility.
